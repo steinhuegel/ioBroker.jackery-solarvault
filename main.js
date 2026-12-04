@@ -22,7 +22,7 @@ const {
     pyOr,
     firstDefined,
 } = require('./lib/protocol');
-const { SENSORS, CONTROLS, EXTRA_CONTROLS, EXPANSION_STATES, COLLECTOR_STATES, PLUG_STATES, CT_STATES } = require('./lib/datapoints');
+const { SENSORS, CONTROLS, EXTRA_CONTROLS, EXPANSION_STATES, EXPANSION_TOTALS, COLLECTOR_STATES, PLUG_STATES, CT_STATES } = require('./lib/datapoints');
 
 const POLL_INTERVAL_MS = 5000;
 
@@ -441,6 +441,13 @@ class JackerySolarvault extends utils.Adapter {
         for (const sn of newBatteries) {
             dev.expReady.set(sn, this.createExpansionObjects(dev, sn));
         }
+        if (newBatteries.length && !dev.expTotalsReady) {
+            dev.expTotalsReady = (async () => {
+                for (const [id, def] of Object.entries(EXPANSION_TOTALS)) {
+                    await this.ensureState(`${dev.idSn}.battery.${id}`, def);
+                }
+            })();
+        }
         if (dev.available === false) {
             return;
         }
@@ -455,6 +462,18 @@ class JackerySolarvault extends utils.Adapter {
                     await this.put(`${base}.${id}`, this.convert(def, exp[def.key]));
                 }
             }
+        }
+        if (dev.expTotalsReady && dev.core.expansionBatteries.size) {
+            await dev.expTotalsReady;
+            let charge = 0;
+            let discharge = 0;
+            for (const exp of dev.core.expansionBatteries.values()) {
+                charge += exp.inEgy !== undefined ? this.convert(EXPANSION_STATES.charge_energy, exp.inEgy) || 0 : 0;
+                discharge += exp.outEgy !== undefined ? this.convert(EXPANSION_STATES.discharge_energy, exp.outEgy) || 0 : 0;
+            }
+            await this.put(`${dev.idSn}.battery.expansion_count`, dev.core.expansionBatteries.size);
+            await this.put(`${dev.idSn}.battery.expansion_charge_energy`, Math.round(charge * 100) / 100);
+            await this.put(`${dev.idSn}.battery.expansion_discharge_energy`, Math.round(discharge * 100) / 100);
         }
     }
 

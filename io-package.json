@@ -1,8 +1,12 @@
 {
   "common": {
     "name": "jackery-solarvault",
-    "version": "0.2.6",
+    "version": "0.2.7",
     "news": {
+      "0.2.7": {
+        "en": "Totals over all expansion batteries (count, charge and discharge energy)",
+        "de": "Summen über alle Erweiterungsbatterien (Anzahl, Lade- und Entladeenergie)"
+      },
       "0.2.6": {
         "en": "New read-only values: min/max cell temperature and cell voltage (newer firmware)",
         "de": "Neue Lesewerte: minimale/maximale Zelltemperatur und Zellspannung (neuere Firmware)"

@@ -232,6 +232,13 @@ async function flush() {
     await adapter.onStateChange(`${NS}.${SN}.control.forceCharge`, { val: true, ack: false });
     assert.deepStrictEqual(published[3].msg.body, { cmd: 5, rc: 1, socForceChg: 1 });
 
+    // totals over several expansion batteries
+    send('status', { type: 23, body: { deviceSn: 'BP2', devType: 1, subType: 0, inEgy: 100, outEgy: 50 } });
+    await flush();
+    assert.strictEqual(S('battery.expansion_count').val, 2);
+    assert.strictEqual(S('battery.expansion_charge_energy').val, 13.34);
+    assert.strictEqual(S('battery.expansion_discharge_energy').val, 6.17);
+
     // cell values (firmware 2026-11)
     send('status', { type: 2, body: { maxCellTemp: 191, minCellTemp: 171, maxCellVolt: 33290, minCellVolt: 33240 } });
     await flush();
