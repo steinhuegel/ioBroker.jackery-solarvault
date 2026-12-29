@@ -1,8 +1,12 @@
 {
   "common": {
     "name": "jackery-solarvault",
-    "version": "0.2.7",
+    "version": "0.3.0",
     "news": {
+      "0.3.0": {
+        "en": "Fix: battery power of type 2 (main unit) and type 106 (all batteries) no longer overwrite each other; SOC and power per expansion battery; schedule and storm warning windows (read only); commState 0 handling; hardware output limit",
+        "de": "Fix: Batterieleistung aus Typ 2 (Haupteinheit) und Typ 106 (alle Batterien) überschreiben sich nicht mehr; SOC und Leistung pro Erweiterungsbatterie; Zeitplan und Sturmwarnungs-Fenster (nur lesend); commState 0; Hardware-Leistungsgrenze"
+      },
       "0.2.7": {
         "en": "Totals over all expansion batteries (count, charge and discharge energy)",
         "de": "Summen über alle Erweiterungsbatterien (Anzahl, Lade- und Entladeenergie)"

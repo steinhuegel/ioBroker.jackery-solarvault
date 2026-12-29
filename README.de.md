@@ -27,19 +27,21 @@ Unterhalb von `jackery-solarvault.0.<SN>.`:
 | --- | --- |
 | `info` | `available`, `model`, `softver`, `serial`, `lastUpdate`, `tokenSuspect` |
 | `status` | Betriebsstatus (mit `states`-Zuordnung), Arbeitsmodus, Status von Netz / CT / Zähleranbindung, Status der AC-Steckdose |
-| `battery` | SOC, durchschnittlicher SOC, Lade-/Entladeleistung, Temperatur (°C), minimale/maximale Zelltemperatur und Zellspannung (neuere Firmware, Skalierung unbestätigt), Anzahl Batterien, Lade-/Entladeenergie (kWh), Zustand, Stack-Leistungen, Summen über alle Erweiterungsbatterien (`expansion_count`, `expansion_charge_energy`, `expansion_discharge_energy`) |
+| `battery` | SOC, durchschnittlicher SOC, Lade-/Entladeleistung, Temperatur (°C), minimale/maximale Zelltemperatur und Zellspannung (neuere Firmware, Skalierung unbestätigt), Anzahl Batterien, Lade-/Entladeenergie (kWh), Zustand, Stack-Leistungen, Summen über alle Erweiterungsbatterien (`expansion_count`, `expansion_charge_energy`, `expansion_discharge_energy`, `expansion_charge_power`, `expansion_discharge_power`). `battery_charge_power` / `battery_discharge_power` sind die Summe aller Batterien (Typ 106, etwa alle 30 s); `internal_battery_charge_power` / `internal_battery_discharge_power` gelten nur für die Haupteinheit (Typ 2) |
 | `solar` | Gesamtleistung und -energie, PV1 bis PV4 |
 | `grid` | Netzanschluss Ein-/Ausgangsleistung und -energie, sonstige Last, maximale Einspeisung |
 | `ac_socket` | Eingangsleistung der AC-Steckdose und Energie ein/aus |
 | `energy` | Energiefluss-Statistik (PV zu Batterie, Batterie zu Netz, ...), CT-Bezugs-/Einspeiseenergie auf Systemebene (neuere Firmware) |
 | `network` | Ethernet verbunden, WLAN-Signal (dBm), WLAN-SSID, WLAN-/Ethernet-IP |
-| `settings` | vom Gerät zurückgelesene Einstellungen (nur lesend): Standardleistung, Zähler folgen, Off-Grid-Rückfall, Zwangsladen, max. Systemleistung, Standby-Schwellen (Wechselrichter, Netz), max. PV-Ladeleistung |
+| `settings` | vom Gerät zurückgelesene Einstellungen (nur lesend): Standardleistung, Zähler folgen, Off-Grid-Rückfall, Zwangsladen, max. Systemleistung, Standby-Schwellen (Wechselrichter, Netz), max. PV-Ladeleistung, Ladeleistung des aktuell geltenden Zeitplans, Sturmwarnung an/aus und Anzahl der Fenster |
 | `calc` | mit den Formeln der Jackery-App berechnete Werte: `calc_grid_net_power`, `calc_home_power`, `calc_ac_socket_power`, `calc_batt_net_power`, Lade-/Entladeleistung |
 | `control` | schreibbare Einstellungen, siehe unten |
 | `alert` | letzte Alarmmeldung des Geräts |
 | `plug_<sn>` | Smart Plug: Leistung, Energie, Schalter, `commMode`, `mqttControllable`, `available` (bis zu 10) |
 | `ct_<sn>` | Smart CT / Zähler: Gesamt-, Phase-A/B/C-Bezugs- und -Einspeiseleistung, Bezugs-/Einspeiseenergie, Subtyp |
-| `exp_<sn>` | Erweiterungsbatterie (z. B. BP2500): Lade- und Entladeenergie |
+| `exp_<sn>` | Erweiterungsbatterie (z. B. BP2500): SOC, Lade- und Entladeleistung (neuere Firmware), Lade- und Entladeenergie, verfügbar |
+| `schedule` | Zeitplan des benutzerdefinierten Modus (nur lesend): `count`, `text` (eine Zeile pro Eintrag, z. B. `daily 16:30-16:35 charge 500 W`), `json` |
+| `storm` | Sturmwarnungs-Fenster (nur lesend): `count`, `text`, `json` |
 | `collector_<sn>` | Vom SolarVault erkannter Zähler-Leser (z. B. EcoTracker, aus der `collectors`-Liste): Name, Bezugs-/Einspeiseleistung, IP, verbunden, verfügbar. Nur zur Information |
 
 Energiewerte werden in kWh umgerechnet, Temperaturen in °C. Untergeräte werden automatisch angelegt, sobald sie auftauchen, und entfernt, wenn sie in der App entkoppelt werden. Untergeräte, die länger als 60 s schweigen, bekommen `available = false`; dasselbe gilt für das Hauptgerät (`info.available`).
@@ -70,11 +72,12 @@ Aktiviere in den Adapter-Einstellungen „Enable additional controls“, um dies
 | `control.offGridFallback` | `offGridDown` | boolean |
 | `control.forceCharge` | `socForceChg` | boolean |
 
-Der Zeitplan des benutzerdefinierten Modus liegt in der Jackery-Cloud und lässt sich lokal weder lesen noch ändern.
-
 ### Erweiterungsbatterien und Alarme
 
-- `exp_<sn>`: Erweiterungsbatterien (z. B. BP2500) werden an den Energiestatistiken (Typ 23, etwa alle 10 Minuten) erkannt und liefern `charge_energy`, `discharge_energy` und `available`. Das Gerät veröffentlicht für sie weder Echtzeitleistung noch einen eigenen SOC; ihr SOC steckt im gemeinsamen SOC und in `battery.battery_count`. Die Batterie-Leistungswerte des Speichers gelten nur für die Haupteinheit.
+- `exp_<sn>`: Erweiterungsbatterien (z. B. BP2500) werden an den Energiestatistiken (Typ 23, etwa alle 10 Minuten) erkannt und liefern `charge_energy`, `discharge_energy` und `available`. Neuere Firmware beantwortet außerdem eine Abfrage der Batteriepacks (Typ 100, `devType` 1): dann werden auch `soc`, `charge_power` und `discharge_power` jeder Batterie gefüllt (eine ruhende Batterie meldet 0 W). Ohne Antwort bleiben diese Datenpunkte leer; der gemeinsame SOC steht in `battery.average_soc`.
+- `schedule.*` und `storm.*`: Der Zeitplan des benutzerdefinierten Modus (Typ 104) und die Sturmwarnungs-Fenster (Typ 42/43) werden etwa alle 30 s vom Gerät gelesen (Firmware 1.6.0 und neuer; nur lesend, der Adapter schreibt sie nie). Schreiben bieten wir bewusst nicht an: Laut Community-Projekt überschreibt jeder Schreibvorgang einen Flash-Sektor des Geräts ohne Wear-Leveling.
+- Ein Zähler-Leser, Plug oder CT, für den der Speicher `commState = 0` meldet, wird nach dem üblichen Timeout als nicht verfügbar angezeigt, auch wenn der Speicher noch die letzten Werte sendet.
+- `control.maxOutputPower` wird auf die vom Gerät in `maxInvStdPw` gemeldete Hardware-Grenze begrenzt, sofern dieser Wert mindestens 800 W beträgt; sonst gelten 2500 W.
 - `alert.*`: Das Topic `hb/device/<sn>/alert` wird abonniert (Störungen, Sturmwarnung, Schwellenalarme): `alertId`, `recordTs`, `json` und `trigger`, das bei jeder Alarmmeldung auf `true` gesetzt wird (in Skripten selbst zurücksetzen).
 
 Schreibe mit `ack = false` (wie in ioBroker üblich). Der Datenpunkt wird mit `ack = true` bestätigt, sobald das Gerät den neuen Wert meldet.

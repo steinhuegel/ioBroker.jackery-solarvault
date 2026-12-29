@@ -127,7 +127,7 @@ async function flush() {
     await flush();
     assert.deepStrictEqual(fakeClient.subscribed, [`hb/device/${SN}/status`, `hb/device/${SN}/event`, `hb/device/${SN}/alert`]);
     const types = published.map(p => p.msg.type);
-    assert.deepStrictEqual(types, [25, 105, 2, 100, 100]);
+    assert.deepStrictEqual(types, [25, 105, 2, 100, 100, 100, 104, 42]);
     assert.ok(published.every(p => p.topic === `hb/device/${SN}/action` && p.msg.token === 'TOKEN123'));
     assert.deepStrictEqual(published[3].msg.body, { devType: 2 });
     assert.deepStrictEqual(published[4].msg.body, { devType: 6 });
@@ -265,6 +265,13 @@ async function flush() {
     assert.strictEqual(S('energy.ct_import_energy').val, 12.34);
     await adapter.onStateChange(`${NS}.${SN}.control.maxOutputPower`, { val: 455, ack: false });
     assert.strictEqual(published[published.length - 1].msg.body.maxOutPw, 460);
+    // a plausible hardware limit from the device caps the control, an implausible one (30) was ignored above
+    send('status', { type: 106, body: { maxInvStdPw: 1200 } });
+    await flush();
+    await adapter.onStateChange(`${NS}.${SN}.control.maxOutputPower`, { val: 2000, ack: false });
+    assert.strictEqual(published[published.length - 1].msg.body.maxOutPw, 1200);
+    send('status', { type: 106, body: { maxInvStdPw: 30 } });
+    await flush();
 
     // raw logging is masked
     adapter.config.logRawMessages = true;
@@ -297,7 +304,7 @@ async function flush() {
     published.length = 0;
     adapter.timers[0].fn();
     await flush();
-    assert.strictEqual(published.length, 5);
+    assert.strictEqual(published.length, 6);
 
     assert.deepStrictEqual(errors, [], `unexpected errors: ${errors.join('; ')}`);
     console.log('main.js smoke test passed');

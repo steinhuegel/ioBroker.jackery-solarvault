@@ -4,6 +4,9 @@ const {
     calculateEnergyFlow,
     extractCtGridPower,
     plugMqttControlAllowed,
+    formatLoops,
+    formatSchedules,
+    formatStormWindows,
 } = require('../lib/protocol');
 
 let t = 1700000000;
@@ -149,6 +152,22 @@ test('home power may be negative (surplus from another PV system)', () => {
     assert.strictEqual(f.calc_home_power, -400);
 });
 
+test('battery power: type 2 (main unit) and type 106 (all batteries) do not overwrite each other', () => {
+    const c = mk();
+    // older firmware: no type 106 yet -> type 2 values are used as system values as well
+    c.handleMessage(msg({ type: 2, body: { batInPw: 37, batOutPw: 0 } }));
+    assert.strictEqual(c.cache.batInPw, 37);
+    assert.strictEqual(c.cache.internalBatInPw, 37);
+    // type 106 delivers the sum over all batteries
+    c.handleMessage(msg({ type: 106, body: { batInPw: 69, batOutPw: 0 } }));
+    assert.strictEqual(c.cache.batInPw, 69);
+    // later type 2 must not change the system value any more, only the main unit value
+    c.handleMessage(msg({ type: 2, body: { batInPw: 37, batOutPw: 0 } }));
+    assert.strictEqual(c.cache.batInPw, 69);
+    assert.strictEqual(c.cache.internalBatInPw, 37);
+    assert.strictEqual(c.cache.calc_battery_charge_power, 69);
+});
+
 test('type 23 devType 1 is an expansion battery (BP2500), not a host or plug', () => {
     const c = mk();
     c.handleMessage(msg({ type: 23, body: { pvEgy: 100 } }));
@@ -170,6 +189,66 @@ test('type 23 devType 1 is an expansion battery (BP2500), not a host or plug', (
     assert.strictEqual(c.checkExpansionBatteries().availability.get('BP1'), true);
     t += 1300;
     assert.strictEqual(c.checkExpansionBatteries().availability.get('BP1'), false);
+});
+
+test('type 101 devType 1: SOC and power per expansion battery (idle pack omits power)', () => {
+    const c = mk();
+    c.handleMessage(msg({ type: 101, body: { cmd: 110, devType: 1, batteryPacks: [
+        { deviceSn: 'HQ2C0000000001', devType: 1, commState: 1, batSoc: 4, inPw: 9 },
+        { deviceSn: 'HQ2C0000000002', devType: 1, commState: 1, batSoc: 7 },
+    ] } }));
+    const a = c.expansionBatteries.get('HQ2C0000000001');
+    const b = c.expansionBatteries.get('HQ2C0000000002');
+    assert.strictEqual(a.batSoc, 4);
+    assert.strictEqual(a.inPw, 9);
+    assert.strictEqual(a.outPw, 0);
+    assert.strictEqual(b.inPw, 0);
+    assert.deepStrictEqual(c.checkExpansionBatteries().newBatteries.sort(), ['HQ2C0000000001', 'HQ2C0000000002']);
+    // energy from type 23 is kept next to it
+    c.handleMessage(msg({ type: 23, body: { deviceSn: 'HQ2C0000000001', devType: 1, inEgy: 1000, outEgy: 900 } }));
+    assert.strictEqual(a.inEgy, 1000);
+    assert.strictEqual(a.batSoc, 4);
+    // commState 0 -> unavailable
+    c.handleMessage(msg({ type: 101, body: { devType: 1, batteryPacks: [{ deviceSn: 'HQ2C0000000002', commState: 0 }] } }));
+    assert.strictEqual(c.checkExpansionBatteries().availability.get('HQ2C0000000002'), false);
+    assert.strictEqual(c.checkExpansionBatteries().availability.get('HQ2C0000000001'), true);
+});
+
+test('schedules (type 104) and storm windows (type 43) are stored and formatted', () => {
+    const c = mk();
+    c.handleMessage(msg({ type: 104, body: { actionType: 1, taskType: 2, tasks: [
+        { tid: '1797866869', loops: '1111111', start: '16:30', end: '16:35', mode: 1, pw: 500, sysSwitch: 1 },
+        { tid: '2', loops: '1111100', start: '22:00', end: '06:00', mode: 2, pw: 300, sysSwitch: 0 },
+    ] } }));
+    assert.strictEqual(c.schedules.length, 2);
+    assert.ok(c.scheduleChanged);
+    assert.strictEqual(formatSchedules(c.schedules), 'daily 16:30-16:35 charge 500 W\nMon-Fri 22:00-06:00 discharge 300 W (off)');
+    assert.strictEqual(formatLoops('1010000'), 'Mon,Wed');
+    assert.strictEqual(formatLoops('0000000'), 'never');
+    c.handleMessage(msg({ type: 43, body: { cmd: 23, storm: [{ alertId: '900', manual: 1, startTs: 1797854400, endTs: 1797854700, status: 0 }] } }));
+    assert.strictEqual(c.stormWindows.length, 1);
+    assert.ok(/planned$/.test(formatStormWindows(c.stormWindows)));
+    c.handleMessage(msg({ type: 43, body: { storm: [] } }));
+    assert.strictEqual(formatStormWindows(c.stormWindows), '');
+});
+
+test('commState 0 does not count as a sign of life (collector and plug)', () => {
+    const c = mk();
+    c.handleMessage(msg({ type: 101, body: { collectors: [{ deviceSn: 'ECO1', devType: 4, commState: 1, scanName: 'ecotracker' }],
+        plugs: [{ deviceSn: 'PLUG1', devType: 6, commState: 1 }] } }));
+    assert.strictEqual(c.checkCollectors().availability.get('ECO1'), true);
+    assert.strictEqual(c.checkSubdevices().availability.get('PLUG1'), true);
+    t += 130;
+    // host keeps sending the entries, but the sub-devices report commState 0
+    c.handleMessage(msg({ type: 101, body: { collectors: [{ deviceSn: 'ECO1', devType: 4, commState: 0, scanName: 'ecotracker' }],
+        plugs: [{ deviceSn: 'PLUG1', devType: 6, commState: 0 }] } }));
+    assert.strictEqual(c.checkCollectors().availability.get('ECO1'), false);
+    assert.strictEqual(c.checkSubdevices().availability.get('PLUG1'), false);
+    // and they come back with commState 1
+    c.handleMessage(msg({ type: 101, body: { collectors: [{ deviceSn: 'ECO1', devType: 4, commState: 1 }],
+        plugs: [{ deviceSn: 'PLUG1', devType: 6, commState: 1 }] } }));
+    assert.strictEqual(c.checkCollectors().availability.get('ECO1'), true);
+    assert.strictEqual(c.checkSubdevices().availability.get('PLUG1'), true);
 });
 
 test('alert topic parsing (wrapped and flat, invalid ignored)', () => {

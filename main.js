@@ -20,6 +20,8 @@ const {
     shouldCreatePlugSwitch,
     subdeviceSn,
     pyOr,
+    formatSchedules,
+    formatStormWindows,
     firstDefined,
 } = require('./lib/protocol');
 const { SENSORS, CONTROLS, EXTRA_CONTROLS, EXPANSION_STATES, EXPANSION_TOTALS, COLLECTOR_STATES, PLUG_STATES, CT_STATES } = require('./lib/datapoints');
@@ -39,6 +41,8 @@ const GROUP_NAMES = {
     calc: 'Calculated values',
     control: 'Controls',
     alert: 'Device alerts',
+    schedule: 'Schedule of the custom mode (read only)',
+    storm: 'Storm warning windows (read only)',
 };
 
 function isObj(v) {
@@ -230,6 +234,14 @@ class JackerySolarvault extends utils.Adapter {
         this.publish(dev, this.baseMessage(dev, 2, null));
         this.publish(dev, this.baseMessage(dev, 100, { devType: 2 }));
         this.publish(dev, this.baseMessage(dev, 100, { devType: 6 }));
+        // 100 / devType 1 = expansion batteries (SOC and power per battery); only answered with newer firmware
+        this.publish(dev, this.baseMessage(dev, 100, { devType: 1 }));
+        // schedule list (type 104, actionType 4) and storm warning list (type 42): read only, about every 30 s
+        dev.pollCount = (dev.pollCount || 0) + 1;
+        if (dev.pollCount % 6 === 1) {
+            this.publish(dev, this.baseMessage(dev, 104, { actionType: 4, taskType: 2 }));
+            this.publish(dev, this.baseMessage(dev, 42, {}));
+        }
     }
 
     tick() {
@@ -301,6 +313,7 @@ class JackerySolarvault extends utils.Adapter {
             await this.updateMeta(dev);
         }
         await this.updateMainStates(dev);
+        await this.updateSchedules(dev);
         await this.updateSubdevices(dev);
         await this.updateExpansionBatteries(dev);
             await this.updateCollectors(dev);
@@ -386,6 +399,12 @@ class JackerySolarvault extends utils.Adapter {
             }
         }
 
+        for (const group of ['schedule', 'storm']) {
+            await this.ensureState(`${root}.${group}.count`, { name: 'Number of entries', type: 'number', role: 'value' });
+            await this.ensureState(`${root}.${group}.text`, { name: 'Entries as text (one per line)', type: 'string', role: 'text' });
+            await this.ensureState(`${root}.${group}.json`, { name: 'Entries as JSON', type: 'string', role: 'json' });
+        }
+
         await this.ensureState(`${root}.alert.alertId`, { name: 'Last alert id', type: 'number', role: 'value' });
         await this.ensureState(`${root}.alert.recordTs`, { name: 'Last alert time', type: 'number', role: 'date' });
         await this.ensureState(`${root}.alert.json`, { name: 'Last alert (JSON)', type: 'string', role: 'json' });
@@ -435,6 +454,26 @@ class JackerySolarvault extends utils.Adapter {
         }
     }
 
+    async updateSchedules(dev) {
+        const core = dev.core;
+        if (!core.scheduleChanged) {
+            return;
+        }
+        core.scheduleChanged = false;
+        const root = dev.idSn;
+        for (const [group, list, format] of [
+            ['schedule', core.schedules, formatSchedules],
+            ['storm', core.stormWindows, formatStormWindows],
+        ]) {
+            if (list === null) {
+                continue;
+            }
+            await this.put(`${root}.${group}.count`, list.length);
+            await this.put(`${root}.${group}.text`, format(list));
+            await this.put(`${root}.${group}.json`, JSON.stringify(list));
+        }
+    }
+
     async updateExpansionBatteries(dev) {
         const { newBatteries, availability } = dev.core.checkExpansionBatteries();
         dev.expReady = dev.expReady || new Map();
@@ -472,6 +511,11 @@ class JackerySolarvault extends utils.Adapter {
                 discharge += exp.outEgy !== undefined ? this.convert(EXPANSION_STATES.discharge_energy, exp.outEgy) || 0 : 0;
             }
             await this.put(`${dev.idSn}.battery.expansion_count`, dev.core.expansionBatteries.size);
+            const packs = [...dev.core.expansionBatteries.values()].filter(e => e.inPw !== undefined || e.outPw !== undefined);
+            if (packs.length) {
+                await this.put(`${dev.idSn}.battery.expansion_charge_power`, packs.reduce((a, e) => a + (Number(e.inPw) || 0), 0));
+                await this.put(`${dev.idSn}.battery.expansion_discharge_power`, packs.reduce((a, e) => a + (Number(e.outPw) || 0), 0));
+            }
             await this.put(`${dev.idSn}.battery.expansion_charge_energy`, Math.round(charge * 100) / 100);
             await this.put(`${dev.idSn}.battery.expansion_discharge_energy`, Math.round(discharge * 100) / 100);
         }
@@ -617,6 +661,16 @@ class JackerySolarvault extends utils.Adapter {
                 if (Number.isFinite(min) && Number.isFinite(max) && this.valueCache.get(limitKey) !== `${min}/${max}`) {
                     this.valueCache.set(limitKey, `${min}/${max}`);
                     await this.extendObjectAsync(stateId, { common: { min, max } });
+                }
+            }
+            if (def.limitKey && Number(cache[def.limitKey]) >= 800) {
+                // the device reports its hardware limit (e.g. 1200 W / 2500 W); it replaces the generic maximum.
+                // Values below 800 W are not a plausible output limit (the field is also used differently) and ignored.
+                const max = Number(cache[def.limitKey]);
+                const limitKey = `${stateId}#hwlimit`;
+                if (this.valueCache.get(limitKey) !== max) {
+                    this.valueCache.set(limitKey, max);
+                    await this.extendObjectAsync(stateId, { common: { max } });
                 }
             }
             if (def.key in cache) {
